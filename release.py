@@ -1,10 +1,15 @@
 # -*- coding: utf-8 -*-
 """一键发版：编译 + 打 tag + 传 GitHub Release。
 
-    python release.py 1.0.1                  # 完整流程
+    python release.py 1.0.1                  # 完整流程（源码变过就编译）
     python release.py 1.0.1 --notes "修复xxx"  # 带自定义说明
-    python release.py 1.0.1 --no-build        # 用现有 dist 里的 exe
-    python release.py 1.0.1 --dry-run         # 只演练，不真发
+    python release.py 1.0.1 --build          # 强制重新编译
+    python release.py 1.0.1 --no-build       # 强制不编译，用 dist 里的 exe
+    python release.py 1.0.1 --dry-run        # 只演练，不真发
+    python release.py 1.0.1 --kill           # exe 在跑，先结束它
+
+不写版本号就自动 patch +1。要不要编译由源码指纹决定：指纹存在
+dist/.build-stamp.json，编译成功才写，所以中途失败一定重编译。
 
 为什么单独写一个脚本
 --------------------
@@ -24,17 +29,33 @@ exe 走 Releases、不进 git 历史（见 .gitignore 里 dist/ 那段注释）�
 
 4. **tag 和代码不一致**。必须先 commit，再打 tag，否则 Release 指向的
    代码和 exe 对不上。
+
+5. **白编译 96 秒，或者更糟：发了个旧包**。所以按源码指纹判断要不要编。
+   判据不是 mtime（杀软扫一下、复制一次就乱），也不是 git commit hash
+   （工作区有未提交改动时它毫无变化，会静默发出旧 exe）。见 fingerprint()。
 """
+import glob
 import hashlib
+import json
 import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAME = "划词翻译"
 EXE = os.path.join(HERE, "dist", NAME + ".exe")
 REPO = "JiHanson1/lintrans"
+
+# 上次编译留下的记录。放 dist/ 下有两个好处：已被 .gitignore 忽略
+# （不会弄脏 git status），而且和 exe 同生共死 —— build.py 每次都会
+# 清空 dist/，这份记录自然跟着失效，不存在「记录比 exe 新」的错配。
+STAMP = os.path.join(HERE, "dist", ".build-stamp.json")
+
+# 真正会进 exe 的东西。README、.gitignore、release.py 改了不影响产物，
+# 不该触发重编译；反过来 app.ico 和 build.py（打包参数都在里面）必须算。
+SOURCE_GLOBS = ("run.py", "build.py", "app.ico", "lintrans/*.py")
 
 
 def sh(cmd, cwd=None, check=True, capture=True):
@@ -152,15 +173,112 @@ def norm_ver(v):
     return "v" + v
 
 
+def source_files():
+    """会进 exe 的源文件清单，按路径排序保证顺序稳定。"""
+    out = []
+    for pat in SOURCE_GLOBS:
+        for p in glob.glob(os.path.join(HERE, pat)):
+            if os.path.isfile(p):
+                out.append(p)
+    # 去重（run.py 这种单个文件不会被两个 pattern 命中，但保险）
+    return sorted(set(out))
+
+
+def fingerprint():
+    """给所有源文件算一个指纹：路径 + 内容 + 大小一起哈希。
+
+    为什么不直接看 exe 的 mtime
+    ---------------------------
+    因为 exe 可能被别的东西碰过（复制、杀软扫描、"最后访问时间"更新），
+    mtime 一变就误判成"源码改过了"，白编译 96 秒。反过来说，如果源码
+    改了又改回去，mtime 更是完全没法反映真实状态。
+
+    为什么不用 git 的 commit hash
+    ----------------------------
+    工作区有未提交改动时（先编译看效果、再决定要不要提交，这是常态），
+    commit hash 一点变化都没有，于是"改了三处却没重编译，直接发了个旧包"
+    —— 这是最危险的一种错，发出去的 exe 和 tag 指的代码对不上。
+
+    所以按文件内容算。路径也进哈希：改文件名为 abc.py 也是要重编译的。
+
+    注意 PyInstaller 的产物本身不可复现（尤其是 --onefile，里面带时间戳），
+    所以不能用 exe 的哈希做比较，只能用源码指纹。
+    """
+    h = hashlib.sha256()
+    files = source_files()
+    for path in files:
+        rel = os.path.relpath(path, HERE).replace("\\", "/")
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        h.update(b"\0")
+    return h.hexdigest(), files
+
+
+def read_stamp():
+    """读上次编译的指纹记录。文件坏了就当没有，不抛异常。"""
+    try:
+        with open(STAMP, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("fingerprint"):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def write_stamp(fp, exe_hash, files):
+    """记下这次编译的指纹，下次靠它判断要不要重编译。"""
+    try:
+        with open(STAMP, "w", encoding="utf-8") as f:
+            json.dump({"fingerprint": fp,
+                       "exe_md5": exe_hash,
+                       "files": len(files),
+                       "built_at": time.strftime("%Y-%m-%d %H:%M:%S")},
+                      f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        # 记不下来不影响发版，只是下次会多编译一次
+        print("  !! 写编译记录失败（%s），下次会重新编译" % e)
+
+
+def changed_since_build():
+    """返回 (是否需要在编译, 原因)。原因用来给人看，别让人对着结论猜。"""
+    if not os.path.exists(EXE):
+        return True, "dist/ 里没有 exe"
+    stamp = read_stamp()
+    if not stamp:
+        # 区分"从来没有"和"有但坏了"：后者说明有人动过 dist/，
+        # 值得说清楚，别让人以为是第一次跑
+        if os.path.exists(STAMP):
+            return True, "编译记录损坏或格式不对，无法确认 exe 是否最新"
+        return True, "没有编译记录（第一次用这个脚本发版）"
+
+    fp, _ = fingerprint()
+    if fp != stamp.get("fingerprint"):
+        return True, "源码在上次编译后有改动"
+
+    # 源码没变，但 exe 被换掉了（比如手动复制了别的版本进来）
+    if stamp.get("exe_md5") and md5(EXE) != stamp["exe_md5"]:
+        return True, "exe 文件被替换过，与编译记录不符"
+
+    return False, "源码与上次编译时一致"
+
+
 def do_build():
     """调 build.py 编译。用同一个解释器，环境才一致。"""
     print("=== 编译 ===")
+    fp, files = fingerprint()
+    print("  源码 %d 个文件，指纹 %s…" % (len(files), fp[:16]))
     r = subprocess.run([sys.executable, os.path.join(HERE, "build.py")],
                        cwd=HERE)
     if r.returncode != 0:
         raise RuntimeError("编译失败，退出码 %d" % r.returncode)
     if not os.path.exists(EXE):
         raise RuntimeError("编译声称成功，但没找到 %s" % EXE)
+    # 编译成功才写记录。中途失败不写，下次照样重编译。
+    write_stamp(fp, md5(EXE), files)
 
 
 def stage_asset(ver):
@@ -246,6 +364,7 @@ def main(argv):
     args = list(argv[1:])
     dry = "--dry-run" in args
     no_build = "--no-build" in args
+    force_build = "--build" in args
     kill = "--kill" in args
     notes = ""
     ver = None
@@ -256,13 +375,16 @@ def main(argv):
         if a == "--notes":
             i += 1
             notes = args[i] if i < len(args) else ""
-        elif a in ("--dry-run", "--no-build", "--kill"):
+        elif a in ("--dry-run", "--no-build", "--build", "--kill"):
             pass
         elif a.startswith("-"):
             raise RuntimeError("不认识的参数：%s" % a)
         else:
             ver = a
         i += 1
+
+    if no_build and force_build:
+        raise RuntimeError("--no-build 和 --build 是相反的，只能选一个")
 
     os.chdir(HERE)
 
@@ -274,15 +396,23 @@ def main(argv):
         raise RuntimeError("tag %s 已存在（本地或远程），换个版本号" % ver)
     print("=== 目标版本 %s ===" % ver)
 
+    # 要不要编译：默认看源码指纹，--build 强制编、--no-build 强制不编。
+    if no_build:
+        need, why = False, "加了 --no-build"
+    elif force_build:
+        need, why = True, "加了 --build"
+    else:
+        need, why = changed_since_build()
+    print("=== 编译判断 === %s（%s）" % ("要编译" if need else "跳过编译", why))
+
     # exe 占着就编译不了，提前说清楚，别让用户对着 PyInstaller 的报错猜。
     # PyInstaller 要往 dist/ 写同名文件，Windows 不允许覆盖正在执行的 exe；
     # build.py 那套 rename 兜底同样会失败（改名也是写）。
-    # dry-run / --no-build 不碰文件，不需要这条限制。
-    if (not dry) and (not no_build) and exe_running():
+    # 不编译就不碰 dist/ 里的 exe，不需要这条限制。
+    if need and (not dry) and exe_running():
         if kill:
             print("  dist 里的 exe 正在运行，先结束它")
             kill_running()
-            import time
             time.sleep(1.5)
             if exe_running():
                 raise RuntimeError("结束了进程，但 exe 仍然被占用，稍等几秒再试")
@@ -297,11 +427,13 @@ def main(argv):
     if not dry:
         ensure_clean_tree()
 
-    if not no_build:
+    if need:
         if dry:
             print("  [dry-run] 跳过编译")
         else:
             do_build()
+    else:
+        print("  复用 %s（%s）" % (os.path.basename(EXE), why))
 
     if not os.path.exists(EXE):
         raise RuntimeError("找不到 exe：%s（先跑 build.py，或去掉 --no-build）" % EXE)
