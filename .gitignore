@@ -7,6 +7,11 @@ __pycache__/
 build/
 *.spec
 
+# 打包输出：exe 走 GitHub Releases，不进 git 历史。
+# 每重新编译一次就是一份 68 MB 的新 blob，永久留在历史里，
+# 几十个版本之后仓库会大到克隆不动。Releases 不占 git 历史。
+dist/
+
 # 构建日志与自检输出（含本机绝对路径，不入库）
 build.log
 selftest.txt

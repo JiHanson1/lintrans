@@ -4,6 +4,10 @@ Windows 上的全局划词翻译小工具。**在任何软件里选中文字，�
 
 常驻托盘，数据只存本机，不联网同步任何东西。
 
+> **下载**：[最新版本 Releases](https://github.com/JiHanson1/lintrans/releases/latest) — 下载 `LinTrans-v*.exe`，双击即用，免安装。
+>
+> 建议安装后开启「提权自启」（设置 → 权限），否则在管理员权限的程序里（如部分 IDE、系统工具）取不到文字。
+
 ---
 
 ## 怎么用
