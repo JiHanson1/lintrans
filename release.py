@@ -99,11 +99,38 @@ def ensure_clean_tree():
             "工作区有未提交的改动，先提交再发版：\n" + dirty)
 
 
+def all_tags():
+    """本地 + 远程的全部版本 tag，返回 set。
+
+    远程也要查。踩坑：v1.0.0 是上次用 `gh release create` 建的，
+    它把 tag 推到了远程，但本地仓库没有 —— 只查 `git tag --list`
+    会以为没发过版，于是放行同一个版本号，直到 push 才被远程拒绝。
+    """
+    tags = set()
+    r = sh(["git", "tag", "--list", "v*"], check=False)
+    for t in (r.stdout or "").splitlines():
+        if t.strip():
+            tags.add(t.strip())
+    r2 = sh(["git", "ls-remote", "--tags", "origin", "v*"], check=False)
+    for line in (r2.stdout or "").splitlines():
+        if "refs/tags/" in line:
+            t = line.split("refs/tags/", 1)[1].strip()
+            if not t.endswith("^{}"):      # 跳过 peeled 行
+                tags.add(t)
+    return tags
+
+
 def latest_tag():
     """最近的版本 tag，形如 v1.0.1。没有就返回 None。"""
-    r = sh(["git", "tag", "--list", "v*", "--sort=-v:refname"], check=False)
-    tags = [t.strip() for t in (r.stdout or "").splitlines() if t.strip()]
-    return tags[0] if tags else None
+    tags = all_tags()
+    if not tags:
+        return None
+    # 按数值排，别按字符串（否则 v1.0.10 会排在 v1.0.9 前面）
+    def key(t):
+        m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", t)
+        return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+    return sorted(tags, key=key)[-1]
+
 
 
 def bump(ver):
@@ -230,8 +257,10 @@ def main(argv):
 
     # 版本号：没给就自动 patch +1
     ver = norm_ver(ver) or bump(latest_tag())
-    if git(["tag", "--list", ver]):
-        raise RuntimeError("tag %s 已存在，换个版本号" % ver)
+    # 重复检查要连远程一起看 —— 上次 gh release create 建的 v1.0.0
+    # 本地根本没这个 tag，只查本地会放行，然后 push 时被远程拒绝。
+    if ver in all_tags():
+        raise RuntimeError("tag %s 已存在（本地或远程），换个版本号" % ver)
     print("=== 目标版本 %s ===" % ver)
 
     # exe 占着就编译不了，提前说清楚，别让用户对着 PyInstaller 的报错猜
@@ -247,7 +276,10 @@ def main(argv):
                 "  关掉托盘里的划词翻译，或者加 --kill 让我来关。\n"
                 "  （注意：--kill 会终止程序，正在翻译的内容会丢）" % NAME)
 
-    ensure_clean_tree()
+    # 工作区要干净：tag 指向的代码必须和 exe 对得上。
+    # dry-run 只演练不改东西，允许脏工作区，否则改脚本时没法预览。
+    if not dry:
+        ensure_clean_tree()
 
     if not no_build:
         if dry:
@@ -261,9 +293,15 @@ def main(argv):
     size = os.path.getsize(EXE)
     print("  产物 %s (%s)" % (os.path.basename(EXE), human(size)))
 
-    asset = stage_asset(ver)
-    print("  资产名 %s（纯英文，规避中文名被 GitHub 吞掉）"
-          % os.path.basename(asset))
+    if dry:
+        # 演练不真复制：stage_asset 会往 dist/ 写文件，那是实际改动
+        asset = os.path.join(HERE, "dist", "LinTrans-%s.exe" % ver)
+        print("  资产名 %s（纯英文，规避中文名被 GitHub 吞掉）"
+              % os.path.basename(asset))
+    else:
+        asset = stage_asset(ver)
+        print("  资产名 %s（纯英文，规避中文名被 GitHub 吞掉）"
+              % os.path.basename(asset))
 
     if not notes:
         notes = "划词翻译 %s" % ver
@@ -278,6 +316,9 @@ def main(argv):
     print("=== 打 tag 并推送 ===")
     sh(["git", "tag", "-a", ver, "-m", "划词翻译 %s" % ver])
     sh(["git", "push", "--follow-tags"])
+    # --follow-tags 只在推 commit 时顺带推 annotated tag，如果当前分支
+    # 已经是最新（没有新提交），tag 根本不会被带上。显式再推一次。
+    sh(["git", "push", "origin", ver], check=False)
     print("  ✓ %s" % ver)
 
     print("=== 创建 Release ===")
