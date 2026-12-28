@@ -201,7 +201,18 @@ def fingerprint():
 
     所以按文件内容算。路径也进哈希：改文件名为 abc.py 也是要重编译的。
 
-    注意 PyInstaller 的产物本身不可复现（尤其是 --onefile，里面带时间戳），
+    为什么要归一化换行符
+    -------------------
+    本机 `core.autocrlf=true`（Git for Windows 默认），仓库里存 LF，
+    检出到工作区是 CRLF。于是 `git checkout` / `git stash pop` / 切分支
+    之后，文件字节从 LF 全变成 CRLF —— git 认为干净（换行符差异被忽略），
+    但字节级哈希会变，于是白编译一次。
+
+    而换行符对产物毫无影响：CPython 编译时把 \\r\\n 当 \\n 处理，
+    co_code 与行号都一致。所以文本文件先归一化成 LF 再哈希；
+    二进制（app.ico）保持原样。
+
+    注意 PyInstaller 的产物本身不可复现（--onefile 里带时间戳），
     所以不能用 exe 的哈希做比较，只能用源码指纹。
     """
     h = hashlib.sha256()
@@ -211,8 +222,11 @@ def fingerprint():
         h.update(rel.encode("utf-8"))
         h.update(b"\0")
         with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                h.update(chunk)
+            data = f.read()
+        if rel.endswith(".py"):
+            # 只归一化 CRLF，不碰裸 CR（老式 Mac 换行），也不碰二进制
+            data = data.replace(b"\r\n", b"\n")
+        h.update(data)
         h.update(b"\0")
     return h.hexdigest(), files
 
