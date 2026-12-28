@@ -208,13 +208,30 @@ exe 走 **GitHub Releases**，不进 git 历史 —— 每重新编译一次就�
 68 MB 的新 blob，git 历史只增不减，几十个版本之后仓库会大到克隆不动。
 
 ```bash
-python release.py 1.0.2              # 编译 → 打 tag → 传 Release → 校验 MD5
-python release.py 1.0.2 --no-build   # 跳过编译，用 dist/ 里现有的 exe
+python release.py                    # 版本号自动 +1；源码变过才编译
+python release.py 1.0.2              # 指定版本
+python release.py 1.0.2 --build      # 强制重新编译
+python release.py 1.0.2 --no-build   # 强制不编译，用 dist 里现有的 exe
 python release.py 1.0.2 --dry-run    # 演练，什么都不改
 python release.py 1.0.2 --kill       # exe 在跑着，先结束它
 ```
 
-脚本会自动处理三件容易翻车的事：
+### 编译是按需的
+
+不再每次都编译。脚本对「会进 exe 的源文件」算一个内容指纹，和上次
+编译时记下的比对（记录在 `dist/.build-stamp.json`，已 gitignore）：
+
+- **算进去**：`run.py`、`build.py`、`app.ico`、`lintrans/*.py`
+- **不算**：`README.md`、`.gitignore`、`release.py` 本身 —— 改了不影响产物
+
+判据不用文件修改时间（杀软扫一下、复制一次就变），也不用 git commit
+hash（工作区有未提交改动时它毫无变化，会静默发出旧 exe）。存的是内容
+哈希，`.py` 还会先归一化换行符，避免 `core.autocrlf` 造成的假改动。
+
+源码没变时整条发版流程约 **90 秒**（时间全花在下载 68 MB 回验上），
+而不是原来的 190 秒。
+
+### 脚本会挡住的几个坑
 
 - **exe 被占用时编译必然失败**。PyInstaller 要覆盖 dist/ 里的文件，
   Windows 不允许改正在执行的文件，报错位置还埋在很深的层次。
@@ -222,6 +239,10 @@ python release.py 1.0.2 --kill       # exe 在跑着，先结束它
 - **Release 资产名不能带中文**。实测中文名会被 GitHub 存成 `default.exe`，
   用 API 改名时中文还会被吞掉。所以上传前复制成 `LinTrans-v<版本>.exe`。
 - **传坏了没人知道**。上传后自动下载回来比对 MD5。
+- **重复发同一个版本号**。本地和远程 tag 都会查 —— `gh release create`
+  会把 tag 推到远程但本地没有，只查本地会放行，到 push 才被拒。
+- **tag 推不上去**。`git push --follow-tags` 只在推新 commit 时才带上
+  annotated tag，分支已最新时 tag 根本不会推。所以额外显式推一次。
 
 另外会先建 draft、上传成功再转正式，中途断网不会留下一个点进去
 什么都没有的公开页面。

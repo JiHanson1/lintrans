@@ -267,7 +267,7 @@ def changed_since_build():
         # 值得说清楚，别让人以为是第一次跑
         if os.path.exists(STAMP):
             return True, "编译记录损坏或格式不对，无法确认 exe 是否最新"
-        return True, "没有编译记录（第一次用这个脚本发版）"
+        return True, "没有编译记录，第一次用这个脚本发版"
 
     fp, _ = fingerprint()
     if fp != stamp.get("fingerprint"):
