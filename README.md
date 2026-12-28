@@ -189,3 +189,39 @@ lintrans/
 - 翻译记录、生词本、设置**只存在本机**。
 - 划中的文字会发给翻译服务（在线引擎时）——这是翻译本身必须的。不想发就切离线引擎。
 - 没有账号、没有遥测、没有后台上报。
+
+
+---
+
+## 自己编译
+
+```bash
+pip install -r requirements.txt   # 或者 python install_offline.py
+python build.py                   # 产物在 dist/划词翻译.exe
+```
+
+打包需要 Python 3.11（3.13 缺 tkinter/pystray，编不出）。
+
+## 发版
+
+exe 走 **GitHub Releases**，不进 git 历史 —— 每重新编译一次就是一份
+68 MB 的新 blob，git 历史只增不减，几十个版本之后仓库会大到克隆不动。
+
+```bash
+python release.py 1.0.2              # 编译 → 打 tag → 传 Release → 校验 MD5
+python release.py 1.0.2 --no-build   # 跳过编译，用 dist/ 里现有的 exe
+python release.py 1.0.2 --dry-run    # 演练，什么都不改
+python release.py 1.0.2 --kill       # exe 在跑着，先结束它
+```
+
+脚本会自动处理三件容易翻车的事：
+
+- **exe 被占用时编译必然失败**。PyInstaller 要覆盖 dist/ 里的文件，
+  Windows 不允许改正在执行的文件，报错位置还埋在很深的层次。
+  脚本先探文件锁，拦住并说清原因。
+- **Release 资产名不能带中文**。实测中文名会被 GitHub 存成 `default.exe`，
+  用 API 改名时中文还会被吞掉。所以上传前复制成 `LinTrans-v<版本>.exe`。
+- **传坏了没人知道**。上传后自动下载回来比对 MD5。
+
+另外会先建 draft、上传成功再转正式，中途断网不会留下一个点进去
+什么都没有的公开页面。
