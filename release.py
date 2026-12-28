@@ -171,9 +171,20 @@ def stage_asset(ver):
     """
     dst = os.path.join(HERE, "dist", "LinTrans-%s.exe" % ver)
     if os.path.exists(dst):
-        os.remove(dst)
+        try:
+            os.remove(dst)
+        except PermissionError:
+            raise RuntimeError(
+                "旧的 %s 正被占用，删不掉。关掉正在运行的实例再试"
+                % os.path.basename(dst))
     import shutil
-    shutil.copy2(EXE, dst)
+    try:
+        shutil.copy2(EXE, dst)
+    except PermissionError:
+        raise RuntimeError(
+            "复制 exe 失败：%s 被占用。\n"
+            "  程序正在运行时会锁住自己的文件，即使只是复制也会被拒。\n"
+            "  退出托盘里的划词翻译，或者加 --kill。" % os.path.basename(EXE))
     return dst
 
 
@@ -263,18 +274,23 @@ def main(argv):
         raise RuntimeError("tag %s 已存在（本地或远程），换个版本号" % ver)
     print("=== 目标版本 %s ===" % ver)
 
-    # exe 占着就编译不了，提前说清楚，别让用户对着 PyInstaller 的报错猜
-    if exe_running():
+    # exe 占着就编译不了，提前说清楚，别让用户对着 PyInstaller 的报错猜。
+    # PyInstaller 要往 dist/ 写同名文件，Windows 不允许覆盖正在执行的 exe；
+    # build.py 那套 rename 兜底同样会失败（改名也是写）。
+    # dry-run / --no-build 不碰文件，不需要这条限制。
+    if (not dry) and (not no_build) and exe_running():
         if kill:
             print("  dist 里的 exe 正在运行，先结束它")
             kill_running()
             import time
             time.sleep(1.5)
+            if exe_running():
+                raise RuntimeError("结束了进程，但 exe 仍然被占用，稍等几秒再试")
         else:
             raise RuntimeError(
                 "dist/%s.exe 正在运行，无法覆盖。\n"
-                "  关掉托盘里的划词翻译，或者加 --kill 让我来关。\n"
-                "  （注意：--kill 会终止程序，正在翻译的内容会丢）" % NAME)
+                "  退出托盘里的划词翻译，或者加 --kill 让我来关。\n"
+                "  （--kill 会强杀进程，未保存的翻译内容会丢）" % NAME)
 
     # 工作区要干净：tag 指向的代码必须和 exe 对得上。
     # dry-run 只演练不改东西，允许脏工作区，否则改脚本时没法预览。
